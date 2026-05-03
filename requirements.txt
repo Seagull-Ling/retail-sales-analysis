@@ -1,0 +1,25 @@
+# 零售销售数据分析仪表板依赖
+
+# 数据处理
+pandas>=2.0.0
+numpy>=1.24.0
+
+# 数据可视化
+matplotlib>=3.7.0
+seaborn>=0.12.0
+
+# Web框架
+fastapi>=0.100.0
+uvicorn>=0.23.0
+
+# 模板引擎
+jinja2>=3.1.0
+
+# Excel导出
+openpyxl>=3.1.0
+
+# PDF导出
+reportlab>=4.0.0
+
+# 其他
+python-multipart>=0.0.6
