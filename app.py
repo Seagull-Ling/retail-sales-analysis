@@ -18,6 +18,7 @@ from pydantic import BaseModel
 from typing import Optional, List, Dict, Any
 import io
 import os
+import sys
 import warnings
 
 warnings.filterwarnings('ignore')
@@ -26,39 +27,99 @@ plt.rcParams['font.sans-serif'] = ['SimHei', 'Arial Unicode MS', 'DejaVu Sans']
 plt.rcParams['axes.unicode_minus'] = False
 sns.set_style("whitegrid")
 
-app = FastAPI(title="零售销售数据分析仪表板")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+print(f"[INFO] 项目根目录: {BASE_DIR}")
 
-app.mount("/static", StaticFiles(directory="static"), name="static")
-templates = Jinja2Templates(directory="templates")
+DATA_FILE = os.path.join(BASE_DIR, 'cleaned_sales_data.csv')
+EXPORT_DIR = os.path.join(BASE_DIR, 'exports')
+STATIC_DIR = os.path.join(BASE_DIR, 'static')
+TEMPLATES_DIR = os.path.join(BASE_DIR, 'templates')
 
-DATA_FILE = 'cleaned_sales_data.csv'
-EXPORT_DIR = 'exports'
+print(f"[INFO] 数据文件路径: {DATA_FILE}")
+print(f"[INFO] 数据文件是否存在: {os.path.exists(DATA_FILE)}")
 
 if not os.path.exists(EXPORT_DIR):
     os.makedirs(EXPORT_DIR)
-    print(f"✅ 创建导出目录: {EXPORT_DIR}")
+    print(f"[INFO] 创建导出目录: {EXPORT_DIR}")
+
+if not os.path.exists(STATIC_DIR):
+    os.makedirs(STATIC_DIR)
+    print(f"[INFO] 创建静态文件目录: {STATIC_DIR}")
 
 df = None
+
+app = FastAPI(title="零售销售数据分析仪表板")
+
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+templates = Jinja2Templates(directory=TEMPLATES_DIR)
 
 def load_data():
     global df
     if df is None:
-        df = pd.read_csv(DATA_FILE)
-        df['日期'] = pd.to_datetime(df['日期'])
+        print("[INFO] 开始加载数据...")
+        print(f"[INFO] 数据文件: {DATA_FILE}")
         
-        customer_analysis = df.groupby('客户ID').agg({
-            '订单ID': 'count',
-            '销售额': 'sum'
-        }).rename(columns={'订单ID': '购买次数', '销售额': '总消费金额'})
+        if not os.path.exists(DATA_FILE):
+            print(f"[ERROR] 数据文件不存在: {DATA_FILE}")
+            raise FileNotFoundError(f"数据文件不存在: {DATA_FILE}")
         
-        customer_analysis['客户层级'] = pd.cut(
-            customer_analysis['总消费金额'],
-            bins=[0, 1000, 3000, 10000, float('inf')],
-            labels=['普通客户', '银卡客户', '金卡客户', 'VIP客户']
-        )
+        try:
+            df = pd.read_csv(DATA_FILE)
+            print(f"[INFO] CSV读取成功，行数: {len(df)}, 列数: {len(df.columns)}")
+            print(f"[INFO] 列名: {df.columns.tolist()}")
+        except Exception as e:
+            print(f"[ERROR] 读取CSV失败: {e}")
+            raise
         
-        df = df.merge(customer_analysis[['客户层级']], left_on='客户ID', right_index=True, how='left')
-        print(f"✅ 数据加载成功！数据形状: {df.shape}")
+        try:
+            df['日期'] = pd.to_datetime(df['日期'])
+            print(f"[INFO] 日期转换成功")
+        except Exception as e:
+            print(f"[ERROR] 日期转换失败: {e}")
+            raise
+        
+        print("[INFO] 开始计算客户层级...")
+        try:
+            customer_analysis = df.groupby('客户ID').agg({
+                '订单ID': 'count',
+                '销售额': 'sum'
+            }).rename(columns={'订单ID': '购买次数', '销售额': '总消费金额'})
+            
+            print(f"[INFO] 客户分析完成，客户数量: {len(customer_analysis)}")
+            
+            customer_analysis['客户层级'] = pd.cut(
+                customer_analysis['总消费金额'],
+                bins=[0, 1000, 3000, 10000, float('inf')],
+                labels=['普通客户', '银卡客户', '金卡客户', 'VIP客户']
+            )
+            
+            print(f"[INFO] 客户层级分布:")
+            print(customer_analysis['客户层级'].value_counts())
+            
+            customer_analysis_reset = customer_analysis.reset_index()
+            print(f"[INFO] reset_index后列名: {customer_analysis_reset.columns.tolist()}")
+            
+            df = df.merge(
+                customer_analysis_reset[['客户ID', '客户层级']],
+                on='客户ID',
+                how='left'
+            )
+            
+            print(f"[INFO] 合并后数据形状: {df.shape}")
+            print(f"[INFO] 合并后列名: {df.columns.tolist()}")
+            print(f"[INFO] 客户层级缺失值数量: {df['客户层级'].isnull().sum()}")
+            
+        except Exception as e:
+            print(f"[ERROR] 客户层级计算失败: {e}")
+            import traceback
+            traceback.print_exc()
+            raise
+        
+        print(f"[INFO] 数据加载成功！数据形状: {df.shape}")
+        print(f"[INFO] 总销售额: {df['销售额'].sum():,.2f}")
+        print(f"[INFO] 总订单数: {len(df)}")
+        print(f"[INFO] 客户数量: {df['客户ID'].nunique()}")
+        
     return df
 
 def filter_data(
@@ -70,28 +131,48 @@ def filter_data(
     payment_methods: Optional[List[str]] = None,
     customer_levels: Optional[List[str]] = None
 ) -> pd.DataFrame:
+    print(f"[DEBUG] filter_data被调用")
+    print(f"[DEBUG] start_date: {start_date}")
+    print(f"[DEBUG] end_date: {end_date}")
+    print(f"[DEBUG] cities: {cities}")
+    print(f"[DEBUG] branches: {branches}")
+    print(f"[DEBUG] categories: {categories}")
+    print(f"[DEBUG] payment_methods: {payment_methods}")
+    print(f"[DEBUG] customer_levels: {customer_levels}")
+    
     data = load_data().copy()
+    print(f"[DEBUG] 筛选前数据形状: {data.shape}")
     
     if start_date:
+        print(f"[DEBUG] 按开始日期筛选: {start_date}")
         data = data[data['日期'] >= pd.to_datetime(start_date)]
     if end_date:
+        print(f"[DEBUG] 按结束日期筛选: {end_date}")
         data = data[data['日期'] <= pd.to_datetime(end_date)]
     if cities and cities != ['']:
+        print(f"[DEBUG] 按城市筛选: {cities}")
         data = data[data['城市'].isin(cities)]
     if branches and branches != ['']:
+        print(f"[DEBUG] 按分店筛选: {branches}")
         data = data[data['分店'].isin(branches)]
     if categories and categories != ['']:
+        print(f"[DEBUG] 按产品类别筛选: {categories}")
         data = data[data['产品类别'].isin(categories)]
     if payment_methods and payment_methods != ['']:
+        print(f"[DEBUG] 按支付方式筛选: {payment_methods}")
         data = data[data['支付方式'].isin(payment_methods)]
     if customer_levels and customer_levels != ['']:
+        print(f"[DEBUG] 按客户层级筛选: {customer_levels}")
         data = data[data['客户层级'].isin(customer_levels)]
     
+    print(f"[DEBUG] 筛选后数据形状: {data.shape}")
     return data
 
 def get_unique_values() -> Dict[str, List[str]]:
+    print("[DEBUG] get_unique_values被调用")
     data = load_data()
-    return {
+    
+    result = {
         'cities': sorted(data['城市'].unique().tolist()),
         'branches': sorted(data['分店'].unique().tolist()),
         'categories': sorted(data['产品类别'].unique().tolist()),
@@ -100,9 +181,15 @@ def get_unique_values() -> Dict[str, List[str]]:
         'min_date': data['日期'].min().strftime('%Y-%m-%d'),
         'max_date': data['日期'].max().strftime('%Y-%m-%d')
     }
+    
+    print(f"[DEBUG] get_unique_values结果: {result}")
+    return result
 
 def calculate_metrics(data: pd.DataFrame) -> Dict[str, Any]:
+    print(f"[DEBUG] calculate_metrics被调用，数据形状: {data.shape}")
+    
     if data.empty:
+        print("[WARNING] 数据为空，返回默认值")
         return {
             'total_sales': 0,
             'total_profit': 0,
@@ -119,7 +206,7 @@ def calculate_metrics(data: pd.DataFrame) -> Dict[str, Any]:
     avg_order_value = data['销售额'].mean()
     avg_profit_margin = data['利润率'].mean()
     
-    return {
+    result = {
         'total_sales': float(total_sales),
         'total_profit': float(total_profit),
         'total_orders': int(total_orders),
@@ -127,6 +214,9 @@ def calculate_metrics(data: pd.DataFrame) -> Dict[str, Any]:
         'avg_order_value': float(avg_order_value),
         'avg_profit_margin': float(avg_profit_margin)
     }
+    
+    print(f"[DEBUG] calculate_metrics结果: {result}")
+    return result
 
 def get_monthly_trend(data: pd.DataFrame) -> Dict[str, Any]:
     if data.empty:
@@ -202,24 +292,22 @@ def get_customer_level_analysis(data: pd.DataFrame) -> Dict[str, Any]:
     if data.empty:
         return {'levels': [], 'counts': [], 'sales': []}
     
-    customer_analysis = data.groupby('客户ID').agg({
-        '订单ID': 'count',
-        '销售额': 'sum'
-    }).rename(columns={'订单ID': '购买次数', '销售额': '总消费金额'})
+    customer_totals = data.groupby('客户ID')['销售额'].sum()
     
-    customer_analysis['客户层级'] = pd.cut(
-        customer_analysis['总消费金额'],
+    customer_levels = pd.cut(
+        customer_totals,
         bins=[0, 1000, 3000, 10000, float('inf')],
         labels=['普通客户', '银卡客户', '金卡客户', 'VIP客户']
     )
     
-    level_counts = customer_analysis['客户层级'].value_counts()
+    level_counts = customer_levels.value_counts()
     
-    level_sales = data.merge(
-        customer_analysis[['客户层级']], 
-        left_on='客户ID', 
-        right_index=True
-    ).groupby('客户层级')['销售额'].sum()
+    level_map = customer_levels.to_dict()
+    
+    data_with_level = data.copy()
+    data_with_level['客户层级'] = data_with_level['客户ID'].map(level_map)
+    
+    level_sales = data_with_level.groupby('客户层级')['销售额'].sum()
     
     return {
         'levels': level_counts.index.tolist(),
@@ -333,7 +421,7 @@ def export_chart(
         axes[0].fill_between(monthly['months'], monthly['sales'], alpha=0.3, color='#2E86AB')
         axes[0].set_title('月度销售额趋势', fontsize=16, fontweight='bold', pad=20)
         axes[0].set_xlabel('月份', fontsize=12)
-        axes[0].set_ylabel('销售额 (¥)', fontsize=12)
+        axes[0].set_ylabel('销售额', fontsize=12)
         axes[0].grid(True, alpha=0.3)
         axes[0].set_xticks(range(1, 13))
         
@@ -366,7 +454,7 @@ def export_chart(
         axes[1].set_yticks(range(len(category['categories'])))
         axes[1].set_yticklabels(category['categories'])
         axes[1].set_title('各产品类别销售额对比', fontsize=16, fontweight='bold')
-        axes[1].set_xlabel('销售额 (¥)', fontsize=12)
+        axes[1].set_xlabel('销售额', fontsize=12)
         axes[1].grid(True, alpha=0.3, axis='x')
         
         plt.tight_layout()
@@ -382,7 +470,7 @@ def export_chart(
                  edgecolor='black', alpha=0.85)
         
         plt.yticks(range(len(products['products'])), products['products'])
-        plt.xlabel('销售额 (¥)', fontsize=12, fontweight='bold')
+        plt.xlabel('销售额', fontsize=12, fontweight='bold')
         plt.title('TOP10热销产品排行', fontsize=16, fontweight='bold', pad=20)
         plt.grid(True, alpha=0.3, axis='x')
         
@@ -399,7 +487,7 @@ def export_chart(
         ax.set_xticks(range(len(city['cities'])))
         ax.set_xticklabels(city['cities'])
         ax.set_title('各城市销售额对比', fontsize=16, fontweight='bold', pad=20)
-        ax.set_ylabel('销售额 (¥)', fontsize=12)
+        ax.set_ylabel('销售额', fontsize=12)
         ax.grid(True, alpha=0.3, axis='y')
         
         plt.tight_layout()
@@ -422,7 +510,7 @@ def export_chart(
         axes[1].set_xticks(range(len(customer['levels'])))
         axes[1].set_xticklabels(customer['levels'])
         axes[1].set_title('各等级客户销售额贡献', fontsize=16, fontweight='bold')
-        axes[1].set_ylabel('销售额 (¥)', fontsize=12)
+        axes[1].set_ylabel('销售额', fontsize=12)
         axes[1].grid(True, alpha=0.3, axis='y')
         
         plt.tight_layout()
@@ -511,11 +599,11 @@ def generate_pdf_report(data: pd.DataFrame) -> str:
     
     metric_data = [
         ['指标', '数值'],
-        ['总销售额', f'¥{metrics["total_sales"]:,.2f}'],
-        ['总利润', f'¥{metrics["total_profit"]:,.2f}'],
+        ['总销售额', f'{metrics["total_sales"]:,.2f}'],
+        ['总利润', f'{metrics["total_profit"]:,.2f}'],
         ['订单总数', f'{metrics["total_orders"]:,} 笔'],
         ['客户总数', f'{metrics["total_customers"]} 位'],
-        ['平均客单价', f'¥{metrics["avg_order_value"]:,.2f}'],
+        ['平均客单价', f'{metrics["avg_order_value"]:,.2f}'],
         ['平均利润率', f'{metrics["avg_profit_margin"]:.2f}%']
     ]
     
@@ -574,7 +662,7 @@ def generate_pdf_report(data: pd.DataFrame) -> str:
         summary_points.append(f"销售冠军城市: {city['cities'][0]}")
     
     for point in summary_points:
-        story.append(Paragraph(f"• {point}", styles['Normal']))
+        story.append(Paragraph(f" {point}", styles['Normal']))
         story.append(Spacer(1, 5))
     
     doc.build(story)
@@ -586,13 +674,40 @@ def generate_pdf_report(data: pd.DataFrame) -> str:
     
     return filepath
 
+@app.on_event("startup")
+async def startup_event():
+    print("="*80)
+    print("应用启动中...")
+    print("="*80)
+    try:
+        load_data()
+        print("="*80)
+        print("数据预加载完成!")
+        print(f"总记录数: {len(df)}")
+        print(f"总销售额: {df['销售额'].sum():,.2f}")
+        print("="*80)
+    except Exception as e:
+        print(f"[ERROR] 启动时数据加载失败: {e}")
+        import traceback
+        traceback.print_exc()
+
 @app.get("/")
 async def root(request: Request):
+    print("[DEBUG] 首页被访问")
     return templates.TemplateResponse("index.html", {"request": request})
 
 @app.get("/api/filters")
 async def get_filters():
-    return JSONResponse(content=get_unique_values())
+    print("[DEBUG] /api/filters 被调用")
+    try:
+        result = get_unique_values()
+        print(f"[DEBUG] /api/filters 返回: {result}")
+        return JSONResponse(content=result)
+    except Exception as e:
+        print(f"[ERROR] /api/filters 失败: {e}")
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/api/dashboard")
 async def get_dashboard_data(
@@ -604,30 +719,50 @@ async def get_dashboard_data(
     payment_methods: Optional[List[str]] = Query(None),
     customer_levels: Optional[List[str]] = Query(None)
 ):
-    data = filter_data(
-        start_date, end_date, cities, branches, categories, payment_methods, customer_levels
-    )
-    
-    return JSONResponse(content={
-        'metrics': calculate_metrics(data),
-        'monthly_trend': get_monthly_trend(data),
-        'category_analysis': get_category_analysis(data),
-        'top_products': get_top_products(data),
-        'city_analysis': get_city_analysis(data),
-        'customer_analysis': get_customer_level_analysis(data),
-        'correlation_analysis': get_correlation_analysis(data)
-    })
+    print("[DEBUG] /api/dashboard 被调用")
+    try:
+        data = filter_data(
+            start_date, end_date, cities, branches, categories, payment_methods, customer_levels
+        )
+        
+        metrics = calculate_metrics(data)
+        print(f"[DEBUG] 指标计算结果: {metrics}")
+        
+        result = {
+            'metrics': metrics,
+            'monthly_trend': get_monthly_trend(data),
+            'category_analysis': get_category_analysis(data),
+            'top_products': get_top_products(data),
+            'city_analysis': get_city_analysis(data),
+            'customer_analysis': get_customer_level_analysis(data),
+            'correlation_analysis': get_correlation_analysis(data)
+        }
+        
+        print(f"[DEBUG] /api/dashboard 返回数据包含 metrics: {result['metrics']}")
+        return JSONResponse(content=result)
+    except Exception as e:
+        print(f"[ERROR] /api/dashboard 失败: {e}")
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/correlation")
 async def get_pair_correlation(request: CorrelationRequest):
-    data = filter_data(
-        request.start_date, request.end_date, request.cities, 
-        request.branches, request.categories, request.payment_methods, 
-        request.customer_levels
-    )
-    
-    result = calculate_pair_correlation(data, request.variable_x, request.variable_y)
-    return JSONResponse(content=result)
+    print("[DEBUG] /api/correlation 被调用")
+    try:
+        data = filter_data(
+            request.start_date, request.end_date, request.cities, 
+            request.branches, request.categories, request.payment_methods, 
+            request.customer_levels
+        )
+        
+        result = calculate_pair_correlation(data, request.variable_x, request.variable_y)
+        return JSONResponse(content=result)
+    except Exception as e:
+        print(f"[ERROR] /api/correlation 失败: {e}")
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/api/export/chart/{chart_type}")
 async def export_chart_api(
@@ -714,11 +849,16 @@ async def export_report_api(
 
 if __name__ == "__main__":
     import uvicorn
-    load_data()
     print("="*80)
-    print("🚀 零售销售数据分析仪表板")
+    print("零售销售数据分析仪表板")
     print("="*80)
-    print(f"📊 数据加载完成: {len(df)} 条记录")
-    print(f"🌐 访问地址: http://localhost:8000")
-    print("="*80)
+    
+    try:
+        load_data()
+        print(f"数据加载完成: {len(df)} 条记录")
+        print(f"访问地址: http://localhost:8000")
+        print("="*80)
+    except Exception as e:
+        print(f"启动时数据加载失败: {e}")
+    
     uvicorn.run(app, host="0.0.0.0", port=8000)
